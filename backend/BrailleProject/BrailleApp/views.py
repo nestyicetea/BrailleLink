@@ -19,12 +19,18 @@ from django.shortcuts import get_object_or_404
 from .models import *
 from .serializer import *
 from PIL import Image as PILImage
+from PIL import ImageOps as PILImageOps
 from PIL import ImageEnhance, ImageFilter
 from .image_processing import process_braille_image
 import cv2
 import numpy as np
 
 logger = logging.getLogger(__name__)
+
+
+def _load_exif_corrected_image(uploaded_file):
+    with PILImage.open(uploaded_file) as source:
+        return PILImageOps.exif_transpose(source).convert('RGB')
 
 
 # ─── FOLDER VIEWSET ────────────────────────────────────────────
@@ -606,9 +612,13 @@ class Algorithm1ViewSet(viewsets.ViewSet):
                 too_far_max_pct = self.DEFAULT_TOO_FAR_MAX_PCT
                 too_close_min_pct = self.DEFAULT_TOO_CLOSE_MIN_PCT
 
-            arr = np.frombuffer(uploaded_file.read(), np.uint8)
-            gray = cv2.imdecode(arr, cv2.IMREAD_GRAYSCALE)
-            if gray is None:
+            try:
+                with _load_exif_corrected_image(uploaded_file) as image:
+                    gray = cv2.cvtColor(
+                        np.asarray(image),
+                        cv2.COLOR_RGB2GRAY,
+                    )
+            except (OSError, ValueError):
                 return Response(
                     {'status': 'error', 'message': 'Bad image'},
                     status=status.HTTP_400_BAD_REQUEST,
@@ -752,9 +762,8 @@ class Algorithm1ViewSet(viewsets.ViewSet):
             temporary_root.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix='capture-', dir=temporary_root) as temp_dir:
                 input_path = Path(temp_dir) / f'{capture_stem}.jpg'
-                with input_path.open('wb') as destination:
-                    for chunk in uploaded_file.chunks():
-                        destination.write(chunk)
+                with _load_exif_corrected_image(uploaded_file) as image:
+                    image.save(input_path, format='JPEG', quality=95)
 
                 result = subprocess.run(
                     [

@@ -7,10 +7,14 @@ import {
   RefreshControl,
   Dimensions,
   Image,
+  Animated,
   Alert,
   Modal,
   TextInput,
   ActivityIndicator,
+  ImageStyle,
+  StyleProp,
+  ViewStyle,
 } from "react-native";
 import { useState, useCallback, useEffect, useRef } from "react";
 import { router, useLocalSearchParams } from "expo-router";
@@ -20,6 +24,7 @@ import AxiosInstance from "../axios";
 import { synthesizeSpeech, playWithHighlights } from "../utils/azureTts";
 import * as Print from "expo-print";
 import { useDisplay } from "../context/DisplayContext";
+import ZoomableImageModal from "../components/ZoomableImageModal";
 
 const { width, height } = Dimensions.get("window");
 const COLUMN_WIDTH = (width - 48) / 3;
@@ -36,6 +41,166 @@ interface ImageItem {
   is_text?: boolean;
   text_content?: string;
   output_text?: string;
+}
+
+interface FlippablePhotoProps {
+  originalUri: string;
+  processedUri: string;
+  showingProcessed: boolean;
+  imageStyle: StyleProp<ImageStyle>;
+  containerStyle: StyleProp<ViewStyle>;
+  onFlip: () => void;
+  onZoom: (uri: string) => void;
+}
+
+function FlippablePhoto({
+  originalUri,
+  processedUri,
+  showingProcessed,
+  imageStyle,
+  containerStyle,
+  onFlip,
+  onZoom,
+}: FlippablePhotoProps) {
+  const flipProgress = useRef(
+    new Animated.Value(showingProcessed ? 1 : 0),
+  ).current;
+  const isAnimating = useRef(false);
+  const [processedImageLoaded, setProcessedImageLoaded] = useState(false);
+  const frontRotateY = flipProgress.interpolate({
+    inputRange: [0, 1],
+    outputRange: ["0deg", "180deg"],
+  });
+  const backRotateY = flipProgress.interpolate({
+    inputRange: [0, 1],
+    outputRange: ["-180deg", "0deg"],
+  });
+
+  useEffect(() => {
+    if (!isAnimating.current) {
+      flipProgress.setValue(showingProcessed ? 1 : 0);
+    }
+  }, [flipProgress, showingProcessed]);
+
+  const handleFlip = () => {
+    if (!processedImageLoaded || isAnimating.current) return;
+    isAnimating.current = true;
+    Animated.timing(flipProgress, {
+      toValue: showingProcessed ? 0 : 1,
+      duration: 450,
+      useNativeDriver: true,
+    }).start(({ finished }) => {
+      isAnimating.current = false;
+      if (finished) onFlip();
+    });
+  };
+
+  return (
+    <View style={[styles.flippablePhotoContainer, containerStyle]}>
+      <TouchableOpacity
+        onPress={handleFlip}
+        activeOpacity={1}
+        disabled={!processedImageLoaded}
+        accessibilityRole="button"
+        accessibilityLabel={
+          showingProcessed
+            ? "Processed image; tap to view original image."
+            : "Original image; tap to view processed image."
+        }
+      >
+        <Animated.View
+          style={[imageStyle, styles.flipImageCard]}
+        >
+          <Animated.View
+            style={[
+              styles.flipImageFace,
+              {
+                transform: [
+                  { perspective: 1000 },
+                  { rotateY: frontRotateY },
+                ],
+              },
+            ]}
+          >
+            <Image
+              source={{ uri: originalUri }}
+              style={imageStyle}
+              resizeMode="contain"
+            />
+          </Animated.View>
+          <Animated.View
+            style={[
+              styles.flipImageFace,
+              {
+                transform: [
+                  { perspective: 1000 },
+                  { rotateY: backRotateY },
+                ],
+              },
+            ]}
+          >
+            <Image
+              source={{ uri: processedUri }}
+              style={imageStyle}
+              resizeMode="contain"
+              onLoad={() => setProcessedImageLoaded(true)}
+            />
+          </Animated.View>
+        </Animated.View>
+      </TouchableOpacity>
+      <View style={styles.imageFlipBadge} pointerEvents="none">
+        <Text style={styles.imageFlipBadgeText}>
+          {showingProcessed
+            ? "Processed - Tap for original"
+            : "Original - Tap for processed"}
+        </Text>
+      </View>
+      <TouchableOpacity
+        style={styles.photoZoomButton}
+        onPress={() => onZoom(showingProcessed ? processedUri : originalUri)}
+        accessibilityRole="button"
+        accessibilityLabel="Zoom current photo"
+      >
+        <Ionicons name="search" size={18} color="#fff" />
+      </TouchableOpacity>
+    </View>
+  );
+}
+
+interface ZoomablePhotoProps {
+  imageUri: string;
+  imageStyle: StyleProp<ImageStyle>;
+  containerStyle: StyleProp<ViewStyle>;
+  onZoom: (uri: string) => void;
+}
+
+function ZoomablePhoto({
+  imageUri,
+  imageStyle,
+  containerStyle,
+  onZoom,
+}: ZoomablePhotoProps) {
+  return (
+    <TouchableOpacity
+      style={[containerStyle, styles.zoomablePhotoWrapper]}
+      onPress={() => onZoom(imageUri)}
+      activeOpacity={1}
+      accessibilityRole="button"
+      accessibilityLabel="Open photo with zoom controls"
+    >
+      <Image
+        source={{ uri: imageUri }}
+        style={imageStyle}
+        resizeMode="contain"
+      />
+      <View
+        style={[styles.photoZoomButton, styles.staticPhotoZoomButton]}
+        pointerEvents="none"
+      >
+        <Ionicons name="search" size={18} color="#fff" />
+      </View>
+    </TouchableOpacity>
+  );
 }
 
 type MeasureableScrollView = ScrollView & {
@@ -62,6 +227,7 @@ export default function ViewFolderScreen() {
   const [isSelectionMode, setIsSelectionMode] = useState(false);
   const [showViewModal, setShowViewModal] = useState(false);
   const [selectedItem, setSelectedItem] = useState<ImageItem | null>(null);
+  const [zoomImageUri, setZoomImageUri] = useState<string | null>(null);
   const [showRenameModal, setShowRenameModal] = useState(false);
   const [renamingItem, setRenamingItem] = useState<ImageItem | null>(null);
   const [newItemName, setNewItemName] = useState("");
@@ -98,6 +264,8 @@ export default function ViewFolderScreen() {
   const currentScrollY = useRef(0);
   const isUserScrolling = useRef(false);
   const userScrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const openPhotoZoom = (uri: string) => setZoomImageUri(uri);
 
   // Individual item TTS states
   const [isItemSpeechEnabled, setIsItemSpeechEnabled] = useState(false);
@@ -872,16 +1040,6 @@ export default function ViewFolderScreen() {
     return rows;
   };
 
-  const displayedImageUrl =
-    showProcessedImage && selectedItem?.processed_image_url
-      ? selectedItem.processed_image_url
-      : selectedItem?.image_url;
-  const toggleDisplayedImage = () => {
-    if (selectedItem?.processed_image_url) {
-      setShowProcessedImage((current) => !current);
-    }
-  };
-
   if (loading) {
     return (
       <View
@@ -1208,36 +1366,27 @@ export default function ViewFolderScreen() {
               selectedItem.output_text ? (
                 <View style={styles.twinContentView}>
                   {showItemPhoto && (
-                    <TouchableOpacity
-                      style={styles.twinImageContainer}
-                      onPress={toggleDisplayedImage}
-                      disabled={!selectedItem.processed_image_url}
-                      accessibilityRole="button"
-                      accessibilityLabel={
-                        showProcessedImage
-                          ? "Processed image; tap to show original image."
-                          : selectedItem.processed_image_url
-                            ? "Original image; tap to show processed image."
-                            : "Original image"
-                      }
-                    >
-                      <Image
-                        source={{
-                          uri: displayedImageUrl || selectedItem.image_url,
-                        }}
-                        style={styles.twinImage}
-                        resizeMode="contain"
+                    selectedItem.processed_image_url ? (
+                      <FlippablePhoto
+                        key={selectedItem.image_id}
+                        originalUri={selectedItem.image_url || ""}
+                        processedUri={selectedItem.processed_image_url}
+                        showingProcessed={showProcessedImage}
+                        imageStyle={styles.twinImage}
+                        containerStyle={styles.twinImageContainer}
+                        onZoom={openPhotoZoom}
+                        onFlip={() =>
+                          setShowProcessedImage((current) => !current)
+                        }
                       />
-                      {selectedItem.processed_image_url && (
-                        <View style={styles.imageFlipBadge}>
-                          <Text style={styles.imageFlipBadgeText}>
-                            {showProcessedImage
-                              ? "Processed - Tap for original"
-                              : "Original - Tap for processed"}
-                          </Text>
-                        </View>
-                      )}
-                    </TouchableOpacity>
+                    ) : (
+                      <ZoomablePhoto
+                        imageUri={selectedItem.image_url}
+                        imageStyle={styles.twinImage}
+                        containerStyle={styles.twinImage}
+                        onZoom={openPhotoZoom}
+                      />
+                    )
                   )}
                   <ScrollView
                     ref={itemScrollRef}
@@ -1321,36 +1470,27 @@ export default function ViewFolderScreen() {
                   style={styles.fullScreenImageView}
                   contentContainerStyle={styles.fullScreenImageContent}
                 >
-                  <TouchableOpacity
-                    style={styles.fullScreenImageContainer}
-                    onPress={toggleDisplayedImage}
-                    disabled={!selectedItem.processed_image_url}
-                    accessibilityRole="button"
-                    accessibilityLabel={
-                      showProcessedImage
-                        ? "Processed image; tap to show original image."
-                        : selectedItem.processed_image_url
-                          ? "Original image; tap to show processed image."
-                          : "Original image"
-                    }
-                  >
-                    <Image
-                      source={{
-                        uri: displayedImageUrl || selectedItem.image_url,
-                      }}
-                      style={styles.fullScreenImage}
-                      resizeMode="contain"
+                  {selectedItem.processed_image_url ? (
+                    <FlippablePhoto
+                      key={selectedItem.image_id}
+                      originalUri={selectedItem.image_url || ""}
+                      processedUri={selectedItem.processed_image_url}
+                      showingProcessed={showProcessedImage}
+                      imageStyle={styles.fullScreenImage}
+                      containerStyle={styles.fullScreenImageContainer}
+                      onZoom={openPhotoZoom}
+                      onFlip={() =>
+                        setShowProcessedImage((current) => !current)
+                      }
                     />
-                    {selectedItem.processed_image_url && (
-                      <View style={styles.imageFlipBadge}>
-                        <Text style={styles.imageFlipBadgeText}>
-                          {showProcessedImage
-                            ? "Processed - Tap for original"
-                            : "Original - Tap for processed"}
-                        </Text>
-                      </View>
-                    )}
-                  </TouchableOpacity>
+                  ) : (
+                    <ZoomablePhoto
+                      imageUri={selectedItem.image_url}
+                      imageStyle={styles.fullScreenImage}
+                      containerStyle={styles.fullScreenImage}
+                      onZoom={openPhotoZoom}
+                    />
+                  )}
                 </ScrollView>
               )
             ) : null}
@@ -1628,6 +1768,10 @@ export default function ViewFolderScreen() {
           </View>
         </View>
       </Modal>
+      <ZoomableImageModal
+        imageUri={zoomImageUri}
+        onClose={() => setZoomImageUri(null)}
+      />
     </View>
   );
 }
@@ -2024,6 +2168,39 @@ const styles = StyleSheet.create({
   },
   fullScreenImageContainer: {
     position: "relative",
+  },
+  zoomablePhotoWrapper: {
+    position: "relative",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  photoZoomButton: {
+    position: "absolute",
+    top: 12,
+    right: 12,
+    width: 38,
+    height: 38,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 19,
+    backgroundColor: "rgba(0,0,0,0.65)",
+  },
+  staticPhotoZoomButton: {
+    zIndex: 1,
+  },
+  flippablePhotoContainer: {
+    position: "relative",
+  },
+  flipImageCard: {
+    position: "relative",
+  },
+  flipImageFace: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    width: "100%",
+    height: "100%",
+    backfaceVisibility: "hidden",
   },
   imageFlipBadge: {
     position: "absolute",

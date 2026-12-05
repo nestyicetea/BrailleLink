@@ -1,4 +1,4 @@
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Switch } from 'react-native';
+import { Alert, View, Text, StyleSheet, ScrollView, TouchableOpacity, Switch } from 'react-native';
 import { useState, useEffect } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
@@ -7,6 +7,7 @@ import { useDisplay, ColorMode } from '../context/DisplayContext';
 
 const SETTINGS_KEYS = {
   TTS_AUTOPLAY: 'tts_autoplay',
+  SHOW_UPLOAD_GUIDE: 'show_upload_guide',
 };
 
 const THEME_OPTIONS: { mode: ColorMode; label: string; icon: string; description: string }[] = [
@@ -19,16 +20,40 @@ const THEME_OPTIONS: { mode: ColorMode; label: string; icon: string; description
 export default function SettingsScreen() {
   const { theme, colorMode, setColorMode } = useDisplay();
   const [ttsAutoPlay, setTtsAutoPlay] = useState(false);
+  const [showUploadGuide, setShowUploadGuide] = useState(true);
 
   useEffect(() => {
     AsyncStorage.getItem(SETTINGS_KEYS.TTS_AUTOPLAY).then((val) => {
       setTtsAutoPlay(val === 'true');
     });
+    AsyncStorage.getItem(SETTINGS_KEYS.SHOW_UPLOAD_GUIDE)
+      .then((val) => {
+        setShowUploadGuide(val !== 'false');
+      })
+      .catch((error) => {
+        console.error('Failed to load upload guide preference:', error);
+      });
   }, []);
 
   const toggleAutoPlay = (value: boolean) => {
     setTtsAutoPlay(value);
     AsyncStorage.setItem(SETTINGS_KEYS.TTS_AUTOPLAY, value ? 'true' : 'false');
+  };
+
+  const toggleUploadGuide = async (value: boolean) => {
+    try {
+      await AsyncStorage.setItem(
+        SETTINGS_KEYS.SHOW_UPLOAD_GUIDE,
+        value ? 'true' : 'false',
+      );
+      setShowUploadGuide(value);
+    } catch (error) {
+      console.error('Failed to save upload guide preference:', error);
+      Alert.alert(
+        'Unable to save setting',
+        'Please try again.',
+      );
+    }
   };
 
   return (
@@ -57,6 +82,28 @@ export default function SettingsScreen() {
             <Switch
               value={ttsAutoPlay}
               onValueChange={toggleAutoPlay}
+              trackColor={{ false: theme.border, true: theme.accent }}
+              thumbColor="#fff"
+            />
+          </View>
+        </View>
+
+        {/* Scanning Section */}
+        <Text style={[styles.sectionHeader, { color: theme.textMuted }]}>Scanning</Text>
+        <View style={[styles.section, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <View style={styles.row}>
+            <View style={styles.rowLeft}>
+              <Ionicons name="scan-outline" size={20} color={theme.accent} style={styles.rowIcon} />
+              <View>
+                <Text style={[styles.rowTitle, { color: theme.text }]}>Show upload instructions</Text>
+                <Text style={[styles.rowSubtitle, { color: theme.textMuted }]}>
+                  Show the Braille photo guide before choosing images
+                </Text>
+              </View>
+            </View>
+            <Switch
+              value={showUploadGuide}
+              onValueChange={toggleUploadGuide}
               trackColor={{ false: theme.border, true: theme.accent }}
               thumbColor="#fff"
             />

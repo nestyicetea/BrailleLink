@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect } from "react";
+import React, { useRef, useState, useEffect, useMemo } from "react";
 import {
   View,
   Text,
@@ -25,9 +25,19 @@ import { Ionicons } from "@expo/vector-icons";
 import * as FileSystem from "expo-file-system/legacy";
 import { synthesizeSpeech, playWithHighlights } from "../utils/azureTts";
 import { useDisplay } from "../context/DisplayContext";
+import {
+  Gesture,
+  GestureDetector,
+  GestureHandlerRootView,
+} from "react-native-gesture-handler";
+import Reanimated, {
+  useAnimatedStyle,
+  useSharedValue,
+} from "react-native-reanimated";
 
 const { width, height } = Dimensions.get("window");
 const DEFAULT_FOLDER_KEY = "default_folder_id";
+const SHOW_UPLOAD_GUIDE_KEY = "show_upload_guide";
 
 // Tolerance for "perfectly flat" (in g). Lower = stricter.
 const LEVEL_TOLERANCE = 0.08;
@@ -55,6 +65,14 @@ const TOO_CLOSE_MIN_PCT = 80;
 
 type DistanceStatus = "unknown" | "too_far" | "balanced" | "too_close";
 
+const isNoBrailleOutput = (outputText: string) => {
+  const normalizedOutput = outputText.trim().toLowerCase();
+  return (
+    normalizedOutput.includes("no braille") ||
+    normalizedOutput.includes("no valid braille")
+  );
+};
+
 export default function CameraScreen() {
   const { fontScale, fontWeight, theme, setFontScale, setFontWeight } =
     useDisplay();
@@ -78,6 +96,7 @@ export default function CameraScreen() {
   const [isScanning, setIsScanning] = useState(false);
   const [showButtons, setShowButtons] = useState(false);
   const [processingError, setProcessingError] = useState<string | null>(null);
+  const [noBrailleDetected, setNoBrailleDetected] = useState(false);
   const [pendingImageUri, setPendingImageUri] = useState<string | null>(null);
   const [pendingText, setPendingText] = useState<string | null>(null);
   const [selectedPhotoIndices, setSelectedPhotoIndices] = useState<number[]>(
@@ -92,6 +111,8 @@ export default function CameraScreen() {
   const [dewarpProgress, setDewarpProgress] = useState(0);
   const [showReferencePage, setShowReferencePage] = useState(false);
   const [referenceCountdown, setReferenceCountdown] = useState(3);
+  const [dontShowUploadGuideAgain, setDontShowUploadGuideAgain] =
+    useState(false);
   const [showOutputSettings, setShowOutputSettings] = useState(false);
   const [isReadingAudioEnabled, setIsReadingAudioEnabled] = useState(false);
   const ttsCleanupRef = useRef<(() => void) | null>(null);
@@ -130,6 +151,120 @@ export default function CameraScreen() {
 
   const [scanAnimation] = useState(() => new Animated.Value(0));
   const [dewarpAnimation] = useState(() => new Animated.Value(0));
+  const [zoomImageUri, setZoomImageUri] = useState<string | null>(null);
+  const zoomScale = useSharedValue(1);
+  const savedZoomScale = useSharedValue(1);
+  const zoomTranslateX = useSharedValue(0);
+  const zoomTranslateY = useSharedValue(0);
+  const panStartX = useSharedValue(0);
+  const panStartY = useSharedValue(0);
+
+  const zoomedImageStyle = useAnimatedStyle(() => {
+    const scale = zoomScale.value;
+    const translateX = zoomTranslateX.value;
+    const translateY = zoomTranslateY.value;
+
+    return {
+      transform: [
+        {
+          matrix: [
+            scale,
+            0,
+            0,
+            0,
+            0,
+            scale,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            translateX,
+            translateY,
+            0,
+            1,
+          ],
+        },
+      ],
+    };
+  });
+
+  const imageZoomGesture = useMemo(() => {
+    const pinch = Gesture.Pinch()
+      .onUpdate((event) => {
+        const scale = Math.max(
+          1,
+          Math.min(5, savedZoomScale.value * event.scale),
+        );
+        zoomScale.value = scale;
+        const maxTranslateX = (width * (scale - 1)) / 2;
+        const maxTranslateY = (height * (scale - 1)) / 2;
+        zoomTranslateX.value = Math.max(
+          -maxTranslateX,
+          Math.min(maxTranslateX, zoomTranslateX.value),
+        );
+        zoomTranslateY.value = Math.max(
+          -maxTranslateY,
+          Math.min(maxTranslateY, zoomTranslateY.value),
+        );
+      })
+      .onEnd(() => {
+        savedZoomScale.value = zoomScale.value;
+        if (zoomScale.value === 1) {
+          zoomTranslateX.value = 0;
+          zoomTranslateY.value = 0;
+        }
+      });
+
+    const pan = Gesture.Pan()
+      .onBegin(() => {
+        panStartX.value = zoomTranslateX.value;
+        panStartY.value = zoomTranslateY.value;
+      })
+      .onUpdate((event) => {
+        if (zoomScale.value <= 1) return;
+        const maxTranslateX = (width * (zoomScale.value - 1)) / 2;
+        const maxTranslateY = (height * (zoomScale.value - 1)) / 2;
+        zoomTranslateX.value = Math.max(
+          -maxTranslateX,
+          Math.min(maxTranslateX, panStartX.value + event.translationX),
+        );
+        zoomTranslateY.value = Math.max(
+          -maxTranslateY,
+          Math.min(maxTranslateY, panStartY.value + event.translationY),
+        );
+      })
+      .onEnd(() => {
+        panStartX.value = zoomTranslateX.value;
+        panStartY.value = zoomTranslateY.value;
+      });
+
+    return Gesture.Simultaneous(pinch, pan);
+  }, [
+    panStartX,
+    panStartY,
+    savedZoomScale,
+    zoomScale,
+    zoomTranslateX,
+    zoomTranslateY,
+  ]);
+
+  const resetImageZoom = () => {
+    zoomScale.value = 1;
+    savedZoomScale.value = 1;
+    zoomTranslateX.value = 0;
+    zoomTranslateY.value = 0;
+    panStartX.value = 0;
+    panStartY.value = 0;
+  };
+
+  const openImageZoom = (uri: string) => {
+    resetImageZoom();
+    setZoomImageUri(uri);
+  };
+
+  const closeImageZoom = () => setZoomImageUri(null);
 
   // Accelerometer subscription — tracks tilt, updates isLevel (SECONDARY indicator)
   useEffect(() => {
@@ -406,6 +541,7 @@ export default function CameraScreen() {
     setPendingImageUri(uris[0]);
     setPendingText(null);
     setProcessingError(null);
+    setNoBrailleDetected(false);
     setShowButtons(false);
     setCurrentIndex(0);
     setDewarpProgress(5);
@@ -444,6 +580,10 @@ export default function CameraScreen() {
             response.data?.message ||
               "The preprocessing response was incomplete.",
           );
+        }
+        if (isNoBrailleOutput(outputText)) {
+          setNoBrailleDetected(true);
+          return;
         }
 
         const outputDirectory =
@@ -706,13 +846,39 @@ export default function CameraScreen() {
     }
   };
 
-  const openReferencePage = () => {
+  const openReferencePage = async () => {
+    let shouldShowGuide = true;
+    try {
+      shouldShowGuide =
+        (await AsyncStorage.getItem(SHOW_UPLOAD_GUIDE_KEY)) !== "false";
+    } catch (error) {
+      console.error("Failed to load upload guide preference:", error);
+    }
+
+    if (!shouldShowGuide) {
+      await pickImage();
+      return;
+    }
+
+    setDontShowUploadGuideAgain(false);
     setReferenceCountdown(3);
     setShowReferencePage(true);
   };
 
   const confirmReferenceAndPickImage = async () => {
     if (referenceCountdown > 0) return;
+    if (dontShowUploadGuideAgain) {
+      try {
+        await AsyncStorage.setItem(SHOW_UPLOAD_GUIDE_KEY, "false");
+      } catch (error) {
+        console.error("Failed to save upload guide preference:", error);
+        Alert.alert(
+          "Couldn't save preference",
+          "The guide will continue to appear. Please try again.",
+        );
+        return;
+      }
+    }
     setShowReferencePage(false);
     await pickImage();
   };
@@ -894,6 +1060,7 @@ export default function CameraScreen() {
     setBatchProcessedImageUris([]);
     setBatchTextOutputs([]);
     setProcessingError(null);
+    setNoBrailleDetected(false);
     setPendingImageUri(null);
     setPendingText(null);
     setSelectedPhotoIndices([]);
@@ -941,13 +1108,19 @@ export default function CameraScreen() {
     <View style={styles.slideContainer}>
       {item.type === "image" ? (
         <View style={styles.imageFrameWrapper}>
-          <View style={styles.imageContainerInner}>
+          <TouchableOpacity
+            style={styles.imageContainerInner}
+            onPress={() => openImageZoom(item.uri)}
+            activeOpacity={1}
+            accessibilityRole="button"
+            accessibilityLabel="Open photo with zoom controls"
+          >
             <Animated.Image
               source={item.source}
               style={styles.fullImage}
               resizeMode="contain"
             />
-          </View>
+          </TouchableOpacity>
           <View style={styles.algorithmBadge} pointerEvents="none">
             <Ionicons name="analytics-outline" size={14} color="#fff" />
             <Text style={styles.algorithmBadgeText}>
@@ -969,6 +1142,10 @@ export default function CameraScreen() {
                 ? "Captured image"
                 : "Preprocessing complete"}
             </Text>
+          </View>
+          <View style={styles.zoomHintBadge} pointerEvents="none">
+            <Ionicons name="search" size={13} color="#fff" />
+            <Text style={styles.zoomHintBadgeText}>Tap photo to zoom</Text>
           </View>
           {batchImageUris.length > 1 && item.imageRole === "original" ? (
             <TouchableOpacity
@@ -1117,7 +1294,11 @@ export default function CameraScreen() {
           <TouchableOpacity onPress={handleRetake} style={styles.backButton}>
             <Ionicons name="arrow-back" size={24} color="#fff" />
           </TouchableOpacity>
-          <Text style={styles.headerTitle}>Braille Processing Results</Text>
+          <Text style={styles.headerTitle}>
+            {noBrailleDetected
+              ? "Braille Scanner"
+              : "Braille Processing Results"}
+          </Text>
         </View>
 
         {isScanning ? (
@@ -1155,6 +1336,58 @@ export default function CameraScreen() {
                 />
               </View>
               <Text style={styles.progressText}>{dewarpProgress}%</Text>
+            </View>
+          </View>
+        ) : noBrailleDetected ? (
+          <View style={styles.noBrailleContainer}>
+            <View style={styles.noBrailleImageFrame}>
+              <TouchableOpacity
+                style={styles.noBrailleImageZoomButton}
+                onPress={() => openImageZoom(image)}
+                activeOpacity={1}
+                accessibilityRole="button"
+                accessibilityLabel="Open uploaded Braille page with zoom controls"
+              >
+                <Image
+                  source={{ uri: image }}
+                  style={styles.noBrailleImagePreview}
+                  resizeMode="contain"
+                />
+                <View style={styles.noBrailleZoomHint}>
+                  <Ionicons name="search" size={16} color="#fff" />
+                </View>
+              </TouchableOpacity>
+            </View>
+            <View style={styles.noBrailleIconContainer}>
+              <Ionicons name="scan-outline" size={40} color="#DC143C" />
+            </View>
+            <Text style={styles.noBrailleTitle}>No braille detected</Text>
+            <Text style={styles.noBrailleDescription}>
+              Try another photo with the Braille page clearly in frame.
+            </Text>
+            <View style={styles.noBrailleActions}>
+              <TouchableOpacity
+                style={styles.noBraillePrimaryButton}
+                onPress={pickImage}
+                accessibilityRole="button"
+                accessibilityLabel="Upload another image"
+              >
+                <Ionicons name="images-outline" size={20} color="#fff" />
+                <Text style={styles.noBraillePrimaryButtonText}>
+                  Upload another image
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.noBrailleSecondaryButton}
+                onPress={handleRetake}
+                accessibilityRole="button"
+                accessibilityLabel="Take another picture"
+              >
+                <Ionicons name="camera-outline" size={20} color="#333" />
+                <Text style={styles.noBrailleSecondaryButtonText}>
+                  Take another picture
+                </Text>
+              </TouchableOpacity>
             </View>
           </View>
         ) : processingError ? (
@@ -1533,6 +1766,48 @@ export default function CameraScreen() {
             </View>
           </View>
         </Modal>
+        <Modal
+          visible={zoomImageUri !== null}
+          animationType="fade"
+          onRequestClose={closeImageZoom}
+        >
+          <GestureHandlerRootView style={styles.zoomModalContainer}>
+            <View style={styles.zoomModalHeader}>
+              <TouchableOpacity
+                style={styles.zoomModalHeaderButton}
+                onPress={closeImageZoom}
+                accessibilityRole="button"
+                accessibilityLabel="Close zoomed photo"
+              >
+                <Ionicons name="close" size={28} color="#fff" />
+              </TouchableOpacity>
+              <Text style={styles.zoomModalTitle}>Photo preview</Text>
+              <TouchableOpacity
+                style={styles.zoomModalHeaderButton}
+                onPress={resetImageZoom}
+                accessibilityRole="button"
+                accessibilityLabel="Reset photo zoom"
+              >
+                <Ionicons name="refresh" size={22} color="#fff" />
+              </TouchableOpacity>
+            </View>
+            <GestureDetector gesture={imageZoomGesture}>
+              <Reanimated.View style={styles.zoomImageViewport}>
+                {zoomImageUri ? (
+                  <Reanimated.Image
+                    source={{ uri: zoomImageUri }}
+                    style={[styles.zoomModalImage, zoomedImageStyle]}
+                    resizeMode="contain"
+                    accessibilityLabel="Zoomed photo"
+                  />
+                ) : null}
+              </Reanimated.View>
+            </GestureDetector>
+            <Text style={styles.zoomModalHint}>
+              Pinch to zoom · drag to move
+            </Text>
+          </GestureHandlerRootView>
+        </Modal>
       </View>
     );
   }
@@ -1567,23 +1842,23 @@ export default function CameraScreen() {
       }
       if (distanceStatus === "too_far") {
         return {
-          icon: "arrow-up-circle" as const,
-          color: "rgba(255,165,0,0.95)",
-          text: "Too far — move closer",
+          // icon: "arrow-up-circle" as const,
+          // color: "rgba(255,165,0,0.95)",
+          // text: "Too far — move closer",
         };
       }
       if (distanceStatus === "too_close") {
         return {
-          icon: "arrow-down-circle" as const,
-          color: "rgba(220,20,60,0.95)",
-          text: "Too close — move back",
+          // icon: "arrow-down-circle" as const,
+          // color: "rgba(220,20,60,0.95)",
+          // text: "Too close — move back",
         };
       }
       if (distanceStatus === "balanced") {
         return {
-          icon: "checkmark-circle" as const,
-          color: "rgba(0,200,83,0.95)",
-          text: "Balanced — tap to capture",
+          // icon: "checkmark-circle" as const,
+          // color: "rgba(0,200,83,0.95)",
+          // text: "Balanced — tap to capture",
         };
       }
       return {
@@ -1895,6 +2170,29 @@ export default function CameraScreen() {
                   : "I Understand"}
               </Text>
             </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.referenceDontShowRow}
+              onPress={() =>
+                setDontShowUploadGuideAgain((selected) => !selected)
+              }
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: dontShowUploadGuideAgain }}
+              accessibilityLabel="Don't show this again"
+            >
+              <View
+                style={[
+                  styles.referenceCheckbox,
+                  dontShowUploadGuideAgain && styles.referenceCheckboxChecked,
+                ]}
+              >
+                {dontShowUploadGuideAgain && (
+                  <Ionicons name="checkmark" size={16} color="#fff" />
+                )}
+              </View>
+              <Text style={styles.referenceDontShowText}>
+                Don't show this again
+              </Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>
@@ -1970,6 +2268,29 @@ const styles = StyleSheet.create({
     color: "#fff",
     fontSize: 16,
     fontWeight: "bold",
+  },
+  referenceDontShowRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginBottom: 18,
+  },
+  referenceCheckbox: {
+    width: 22,
+    height: 22,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1.5,
+    borderColor: "#888",
+    borderRadius: 5,
+  },
+  referenceCheckboxChecked: {
+    borderColor: "#DC143C",
+    backgroundColor: "#DC143C",
+  },
+  referenceDontShowText: {
+    color: "#333",
+    fontSize: 14,
   },
   header: {
     flexDirection: "row",
@@ -2253,6 +2574,104 @@ const styles = StyleSheet.create({
 
   previewContainer: { flex: 1, backgroundColor: "#fff" },
   imageContainer: { flex: 1, position: "relative", backgroundColor: "#000" },
+  noBrailleContainer: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 28,
+    backgroundColor: "#F7F7F9",
+  },
+  noBrailleImageFrame: {
+    width: "100%",
+    maxWidth: 340,
+    height: 220,
+    marginBottom: 24,
+    overflow: "hidden",
+    borderWidth: 1,
+    borderColor: "#E5E5EA",
+    borderRadius: 14,
+    backgroundColor: "#fff",
+  },
+  noBrailleImagePreview: {
+    width: "100%",
+    height: "100%",
+  },
+  noBrailleImageZoomButton: {
+    width: "100%",
+    height: "100%",
+  },
+  noBrailleZoomHint: {
+    position: "absolute",
+    right: 10,
+    bottom: 10,
+    width: 32,
+    height: 32,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 16,
+    backgroundColor: "rgba(0,0,0,0.65)",
+  },
+  noBrailleIconContainer: {
+    width: 84,
+    height: 84,
+    borderRadius: 42,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#FCE8EC",
+    marginBottom: 22,
+  },
+  noBrailleTitle: {
+    color: "#222",
+    fontSize: 24,
+    fontWeight: "700",
+    textAlign: "center",
+  },
+  noBrailleDescription: {
+    maxWidth: 340,
+    marginTop: 10,
+    color: "#666",
+    fontSize: 15,
+    lineHeight: 22,
+    textAlign: "center",
+  },
+  noBrailleActions: {
+    width: "100%",
+    maxWidth: 400,
+    gap: 12,
+    marginTop: 30,
+  },
+  noBraillePrimaryButton: {
+    minHeight: 54,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 10,
+    borderRadius: 12,
+    backgroundColor: "#DC143C",
+    paddingHorizontal: 18,
+  },
+  noBraillePrimaryButtonText: {
+    color: "#fff",
+    fontSize: 16,
+    fontWeight: "600",
+  },
+  noBrailleSecondaryButton: {
+    minHeight: 54,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#D8D8DE",
+    backgroundColor: "#fff",
+    paddingHorizontal: 18,
+  },
+  noBrailleSecondaryButtonText: {
+    color: "#333",
+    fontSize: 16,
+    fontWeight: "600",
+  },
   fullImagePreview: {
     width: width - 20,
     height: height * 0.6,
@@ -2285,6 +2704,45 @@ const styles = StyleSheet.create({
     backgroundColor: "#fff",
   },
   fullImage: { width: "100%", height: "100%", borderRadius: 0 },
+  zoomModalContainer: {
+    flex: 1,
+    backgroundColor: "#000",
+  },
+  zoomModalHeader: {
+    height: 56,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 12,
+  },
+  zoomModalHeaderButton: {
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  zoomModalTitle: {
+    color: "#fff",
+    fontSize: 16,
+    fontWeight: "600",
+  },
+  zoomImageViewport: {
+    flex: 1,
+    overflow: "hidden",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  zoomModalImage: {
+    width: "100%",
+    height: "100%",
+  },
+  zoomModalHint: {
+    paddingTop: 10,
+    paddingBottom: 24,
+    color: "#ccc",
+    fontSize: 13,
+    textAlign: "center",
+  },
   photoSelectionCheckbox: {
     position: "absolute",
     right: 16,
@@ -2354,6 +2812,19 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   straightenedBadgeText: { color: "#fff", fontSize: 11, fontWeight: "600" },
+  zoomHintBadge: {
+    position: "absolute",
+    bottom: 28,
+    left: 28,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    backgroundColor: "rgba(0,0,0,0.6)",
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 14,
+  },
+  zoomHintBadgeText: { color: "#fff", fontSize: 11, fontWeight: "500" },
   algorithmBadge: {
     position: "absolute",
     top: 28,
