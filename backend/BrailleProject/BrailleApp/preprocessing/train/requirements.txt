@@ -1,0 +1,21 @@
+# --- RunPod Core ---
+runpod
+
+# --- Image Processing & Math ---
+numpy
+opencv-python-headless
+Pillow
+scikit-image
+scipy
+pandas
+deskew
+
+# --- Machine Learning ---
+ultralytics
+timm
+huggingface_hub
+
+# --- PyTorch (GPU version) ---
+torch
+torchvision
+torchaudio
