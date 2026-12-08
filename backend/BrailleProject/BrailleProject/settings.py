@@ -37,13 +37,13 @@ SECRET_KEY = '1*7v-=((+4*it=5(m5g4hbm3@5!qi2z6uwx6dcw)ca537q-5t@'
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 ALLOWED_HOSTS = ['*']
-ALLOWED_HOSTS = [
-    os.getenv('ALLOWED_HOST'),
-    '.onrender.com',  
-    'localhost',
-    '127.0.0.1',
-    '192.168.254.105'
-]
+# ALLOWED_HOSTS = [
+#     os.getenv('ALLOWED_HOST'),
+#     '.onrender.com',  
+#     'localhost',
+#     '127.0.0.1',
+#     '192.168.254.110',
+# ]
 
 # Supabase Storage Settings
 AWS_ACCESS_KEY_ID = os.getenv('SUPABASE_S3_ACCESS_KEY_ID')
@@ -100,10 +100,10 @@ MIDDLEWARE = [
 
 ROOT_URLCONF = 'BrailleProject.urls'
 # For development - allow all origins
-CORS_ALLOWED_ORIGINS = [
-    "http://localhost:3000",      # React
-]
-
+# CORS_ALLOWED_ORIGINS = [
+#     "http://localhost:3000",      # React
+# ]
+CORS_ALLOW_ALL_ORIGINS = True
 # Allow credentials (cookies, authorization headers)
 CORS_ALLOW_CREDENTIALS = True
 
