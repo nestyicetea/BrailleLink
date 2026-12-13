@@ -37,9 +37,9 @@ import Reanimated, {
 
 const { width, height } = Dimensions.get("window");
 const DEFAULT_FOLDER_KEY = "default_folder_id";
-const SHOW_UPLOAD_GUIDE_KEY = "show_upload_guide";
+const SHOW_CAMERA_GUIDE_KEY = "show_camera_guide";
 
-// Tolerance for "perfectly flat" (in g). Lower = stricter.
+// Tolerance for the on-screen level indicator (in g). Lower = stricter.
 const LEVEL_TOLERANCE = 0.08;
 
 // ============================================================================
@@ -109,16 +109,20 @@ export default function CameraScreen() {
   const [flashMode, setFlashMode] = useState<"off" | "torch" | "auto">("off");
   const [saveType, setSaveType] = useState<"image" | "text">("image");
   const [dewarpProgress, setDewarpProgress] = useState(0);
-  const [showReferencePage, setShowReferencePage] = useState(false);
-  const [referenceCountdown, setReferenceCountdown] = useState(3);
-  const [dontShowUploadGuideAgain, setDontShowUploadGuideAgain] =
+  const [hasReviewedCaptureGuide, setHasReviewedCaptureGuide] = useState(false);
+  const [captureGuidePreferenceLoaded, setCaptureGuidePreferenceLoaded] =
     useState(false);
+  const [referenceCountdown, setReferenceCountdown] = useState(3);
+  const [dontShowCaptureGuideAgain, setDontShowCaptureGuideAgain] =
+    useState(false);
+  const shouldShowCaptureGuide =
+    captureGuidePreferenceLoaded && !hasReviewedCaptureGuide;
   const [showOutputSettings, setShowOutputSettings] = useState(false);
   const [isReadingAudioEnabled, setIsReadingAudioEnabled] = useState(false);
   const ttsCleanupRef = useRef<(() => void) | null>(null);
   const ttsLoadingRef = useRef(false);
 
-  // Level state from accelerometer (SECONDARY check)
+  // Informational level indicator; it does not gate capture.
   const [isLevel, setIsLevel] = useState(false);
   const [tilt, setTilt] = useState({ x: 0, y: 0 });
 
@@ -266,7 +270,7 @@ export default function CameraScreen() {
 
   const closeImageZoom = () => setZoomImageUri(null);
 
-  // Accelerometer subscription — tracks tilt, updates isLevel (SECONDARY indicator)
+  // Accelerometer subscription — tracks tilt for the informational level indicator.
   useEffect(() => {
     Accelerometer.setUpdateInterval(100);
     const subscription = Accelerometer.addListener(({ x, y }) => {
@@ -279,12 +283,40 @@ export default function CameraScreen() {
   }, []);
 
   useEffect(() => {
-    if (!showReferencePage || referenceCountdown <= 0) return undefined;
+    let cancelled = false;
+    AsyncStorage.getItem(SHOW_CAMERA_GUIDE_KEY)
+      .then((preference) => {
+        if (cancelled) return;
+        setHasReviewedCaptureGuide(preference === "false");
+        setCaptureGuidePreferenceLoaded(true);
+      })
+      .catch((error) => {
+        console.error("Failed to load camera guide preference:", error);
+        if (!cancelled) setCaptureGuidePreferenceLoaded(true);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (
+      !shouldShowCaptureGuide ||
+      referenceCountdown <= 0 ||
+      permission?.granted !== true
+    ) {
+      return undefined;
+    }
     const timer = setTimeout(() => {
       setReferenceCountdown((countdown) => Math.max(0, countdown - 1));
     }, 1000);
     return () => clearTimeout(timer);
-  }, [showReferencePage, referenceCountdown]);
+  }, [
+    shouldShowCaptureGuide,
+    permission?.granted,
+    referenceCountdown,
+  ]);
 
   // ---------------------------------------------------------------------------
   // Safety net: if `isCheckingDistance` ever stays true for >20 s, force-clear
@@ -309,7 +341,8 @@ export default function CameraScreen() {
   const shouldPoll =
     ENABLE_LIVE_DISTANCE_POLLING &&
     !image &&
-    !showReferencePage &&
+    captureGuidePreferenceLoaded &&
+    hasReviewedCaptureGuide &&
     !showSaveModal &&
     permission?.granted === true;
 
@@ -636,13 +669,7 @@ export default function CameraScreen() {
    *                     preprocessing leaves the camera screen clean.
    */
   const takePicture = async () => {
-    if (!isLevel) {
-      Alert.alert(
-        "Not level",
-        "Tilt the phone until it is perfectly flat over the page.",
-      );
-      return;
-    }
+    if (!captureGuidePreferenceLoaded || !hasReviewedCaptureGuide) return;
     if (!cameraRef.current || checkingDistanceRef.current) return;
 
     // ---- Live-polling mode: the poller has already gated the button ----
@@ -846,41 +873,21 @@ export default function CameraScreen() {
     }
   };
 
-  const openReferencePage = async () => {
-    let shouldShowGuide = true;
-    try {
-      shouldShowGuide =
-        (await AsyncStorage.getItem(SHOW_UPLOAD_GUIDE_KEY)) !== "false";
-    } catch (error) {
-      console.error("Failed to load upload guide preference:", error);
-    }
-
-    if (!shouldShowGuide) {
-      await pickImage();
-      return;
-    }
-
-    setDontShowUploadGuideAgain(false);
-    setReferenceCountdown(3);
-    setShowReferencePage(true);
-  };
-
-  const confirmReferenceAndPickImage = async () => {
-    if (referenceCountdown > 0) return;
-    if (dontShowUploadGuideAgain) {
+  const confirmCaptureGuide = async () => {
+    if (referenceCountdown > 0 || !captureGuidePreferenceLoaded) return;
+    if (dontShowCaptureGuideAgain) {
       try {
-        await AsyncStorage.setItem(SHOW_UPLOAD_GUIDE_KEY, "false");
+        await AsyncStorage.setItem(SHOW_CAMERA_GUIDE_KEY, "false");
       } catch (error) {
-        console.error("Failed to save upload guide preference:", error);
+        console.error("Failed to save camera guide preference:", error);
         Alert.alert(
           "Couldn't save preference",
-          "The guide will continue to appear. Please try again.",
+          "The guide will appear again next time. Please try again.",
         );
         return;
       }
     }
-    setShowReferencePage(false);
-    await pickImage();
+    setHasReviewedCaptureGuide(true);
   };
 
   type Slide =
@@ -1820,9 +1827,11 @@ export default function CameraScreen() {
   const finalCameraWidth = Math.round(finalCameraHeight * (3 / 4));
   const bandHeight = Math.max(0, (availableHeight - finalCameraHeight) / 2);
 
-  const canCapture = ENABLE_LIVE_DISTANCE_POLLING
-    ? distanceStatus === "balanced" && isLevel && !isCheckingDistance
-    : isLevel && !isCheckingDistance;
+  const canCapture =
+    (!ENABLE_LIVE_DISTANCE_POLLING || distanceStatus === "balanced") &&
+    !isCheckingDistance &&
+    captureGuidePreferenceLoaded &&
+    hasReviewedCaptureGuide;
 
   const readiness = (() => {
     if (isCheckingDistance) {
@@ -1833,38 +1842,31 @@ export default function CameraScreen() {
       };
     }
     if (!ENABLE_LIVE_DISTANCE_POLLING) {
-      if (!isLevel) {
-        return {
-          icon: "move-outline" as const,
-          color: "rgba(0,0,0,0.65)",
-          text: "Tilt phone flat to capture",
-        };
-      }
       if (distanceStatus === "too_far") {
         return {
-          // icon: "arrow-up-circle" as const,
-          // color: "rgba(255,165,0,0.95)",
-          // text: "Too far — move closer",
+          icon: "arrow-up-circle" as const,
+          color: "rgba(255,165,0,0.95)",
+          text: "Too far — move closer",
         };
       }
       if (distanceStatus === "too_close") {
         return {
-          // icon: "arrow-down-circle" as const,
-          // color: "rgba(220,20,60,0.95)",
-          // text: "Too close — move back",
+          icon: "arrow-down-circle" as const,
+          color: "rgba(220,20,60,0.95)",
+          text: "Too close — move back",
         };
       }
       if (distanceStatus === "balanced") {
         return {
-          // icon: "checkmark-circle" as const,
-          // color: "rgba(0,200,83,0.95)",
-          // text: "Balanced — tap to capture",
+          icon: "checkmark-circle" as const,
+          color: "rgba(0,200,83,0.95)",
+          text: "Balanced — ready to capture",
         };
       }
       return {
         icon: "camera-outline" as const,
         color: "rgba(0,0,0,0.65)",
-        text: "Level — tap to check distance",
+        text: "Ready — tap to check distance",
       };
     }
 
@@ -1882,18 +1884,11 @@ export default function CameraScreen() {
         text: "Too close — move back",
       };
     }
-    if (distanceStatus === "balanced" && !isLevel) {
-      return {
-        icon: "move-outline" as const,
-        color: "rgba(255,165,0,0.9)",
-        text: "Balanced — tilt phone flat",
-      };
-    }
-    if (distanceStatus === "balanced" && isLevel) {
+    if (distanceStatus === "balanced") {
       return {
         icon: "checkmark-circle" as const,
         color: "rgba(0,200,83,0.95)",
-        text: "Balanced & level — ready",
+        text: "Balanced — ready to capture",
       };
     }
     return {
@@ -2083,7 +2078,7 @@ export default function CameraScreen() {
       <View style={styles.bottomControls}>
         <TouchableOpacity
           style={styles.galleryButton}
-          onPress={openReferencePage}
+          onPress={pickImage}
         >
           <Ionicons name="images-outline" size={28} color="#fff" />
           <Text style={styles.galleryText}>Gallery</Text>
@@ -2126,28 +2121,16 @@ export default function CameraScreen() {
       </View>
 
       <Modal
-        visible={showReferencePage}
+        visible={shouldShowCaptureGuide}
         transparent
         animationType="fade"
-        onRequestClose={() => setShowReferencePage(false)}
+        onRequestClose={() => undefined}
       >
         <View style={styles.referenceModalOverlay}>
           <View style={styles.referenceModalContent}>
-            {/* <View style={styles.referenceHeader}>
-              <View style={styles.referenceHeaderSpacer} />
-              <Text style={styles.headerTitle}>Photo Capture Guide</Text>
-              <TouchableOpacity
-                onPress={() => setShowReferencePage(false)}
-                style={styles.referenceCloseButton}
-                accessibilityRole="button"
-                accessibilityLabel="Close photo capture guide"
-              >
-                <Ionicons name="close" size={24} color="#fff" />
-              </TouchableOpacity>
-            </View> */}
             <Text style={styles.referenceTitle}>For a clear Braille scan</Text>
             <Text style={styles.referenceDescription}>
-              Review this guide before choosing your photo.
+              Review this guide before capturing a Braille page.
             </Text>
             <Image
               source={require("../assets/images/reference.jpg")}
@@ -2160,7 +2143,7 @@ export default function CameraScreen() {
                 styles.referenceConfirmButton,
                 referenceCountdown > 0 && styles.referenceConfirmButtonDisabled,
               ]}
-              onPress={confirmReferenceAndPickImage}
+              onPress={confirmCaptureGuide}
               disabled={referenceCountdown > 0}
               accessibilityRole="button"
             >
@@ -2172,20 +2155,21 @@ export default function CameraScreen() {
             </TouchableOpacity>
             <TouchableOpacity
               style={styles.referenceDontShowRow}
-              onPress={() =>
-                setDontShowUploadGuideAgain((selected) => !selected)
-              }
+              onPress={() => {
+                setDontShowCaptureGuideAgain((selected) => !selected);
+              }}
               accessibilityRole="checkbox"
-              accessibilityState={{ checked: dontShowUploadGuideAgain }}
+              accessibilityState={{ checked: dontShowCaptureGuideAgain }}
               accessibilityLabel="Don't show this again"
             >
               <View
                 style={[
                   styles.referenceCheckbox,
-                  dontShowUploadGuideAgain && styles.referenceCheckboxChecked,
+                  dontShowCaptureGuideAgain &&
+                    styles.referenceCheckboxChecked,
                 ]}
               >
-                {dontShowUploadGuideAgain && (
+                {dontShowCaptureGuideAgain && (
                   <Ionicons name="checkmark" size={16} color="#fff" />
                 )}
               </View>

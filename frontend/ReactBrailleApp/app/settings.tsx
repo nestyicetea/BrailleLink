@@ -7,7 +7,7 @@ import { useDisplay, ColorMode } from '../context/DisplayContext';
 
 const SETTINGS_KEYS = {
   TTS_AUTOPLAY: 'tts_autoplay',
-  SHOW_UPLOAD_GUIDE: 'show_upload_guide',
+  SHOW_CAMERA_GUIDE: 'show_camera_guide',
 };
 
 const THEME_OPTIONS: { mode: ColorMode; label: string; icon: string; description: string }[] = [
@@ -20,18 +20,18 @@ const THEME_OPTIONS: { mode: ColorMode; label: string; icon: string; description
 export default function SettingsScreen() {
   const { theme, colorMode, setColorMode } = useDisplay();
   const [ttsAutoPlay, setTtsAutoPlay] = useState(false);
-  const [showUploadGuide, setShowUploadGuide] = useState(true);
+  const [showPhotoGuide, setShowPhotoGuide] = useState(true);
 
   useEffect(() => {
     AsyncStorage.getItem(SETTINGS_KEYS.TTS_AUTOPLAY).then((val) => {
       setTtsAutoPlay(val === 'true');
     });
-    AsyncStorage.getItem(SETTINGS_KEYS.SHOW_UPLOAD_GUIDE)
-      .then((val) => {
-        setShowUploadGuide(val !== 'false');
+    AsyncStorage.getItem(SETTINGS_KEYS.SHOW_CAMERA_GUIDE)
+      .then((cameraGuide) => {
+        setShowPhotoGuide(cameraGuide !== 'false');
       })
       .catch((error) => {
-        console.error('Failed to load upload guide preference:', error);
+        console.error('Failed to load camera guide preference:', error);
       });
   }, []);
 
@@ -40,15 +40,13 @@ export default function SettingsScreen() {
     AsyncStorage.setItem(SETTINGS_KEYS.TTS_AUTOPLAY, value ? 'true' : 'false');
   };
 
-  const toggleUploadGuide = async (value: boolean) => {
+  const togglePhotoGuide = async (value: boolean) => {
     try {
-      await AsyncStorage.setItem(
-        SETTINGS_KEYS.SHOW_UPLOAD_GUIDE,
-        value ? 'true' : 'false',
-      );
-      setShowUploadGuide(value);
+      const preference = value ? 'true' : 'false';
+      await AsyncStorage.setItem(SETTINGS_KEYS.SHOW_CAMERA_GUIDE, preference);
+      setShowPhotoGuide(value);
     } catch (error) {
-      console.error('Failed to save upload guide preference:', error);
+      console.error('Failed to save camera guide preference:', error);
       Alert.alert(
         'Unable to save setting',
         'Please try again.',
@@ -95,15 +93,15 @@ export default function SettingsScreen() {
             <View style={styles.rowLeft}>
               <Ionicons name="scan-outline" size={20} color={theme.accent} style={styles.rowIcon} />
               <View>
-                <Text style={[styles.rowTitle, { color: theme.text }]}>Show upload instructions</Text>
+                <Text style={[styles.rowTitle, { color: theme.text }]}>Show camera capture guide</Text>
                 <Text style={[styles.rowSubtitle, { color: theme.textMuted }]}>
-                  Show the Braille photo guide before choosing images
+                  Show the Braille photo guide before camera capture
                 </Text>
               </View>
             </View>
             <Switch
-              value={showUploadGuide}
-              onValueChange={toggleUploadGuide}
+              value={showPhotoGuide}
+              onValueChange={togglePhotoGuide}
               trackColor={{ false: theme.border, true: theme.accent }}
               thumbColor="#fff"
             />
